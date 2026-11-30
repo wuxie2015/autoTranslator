@@ -85,6 +85,11 @@
       <h1>多语言翻译</h1>
     </header>
     <form id="translator">
+      <div class="settings" id="browser-key" hidden>
+        <label for="api-key">Gemini API 密钥</label>
+        <input id="api-key" type="password" autocomplete="off" spellcheck="false" maxlength="200" aria-describedby="key-help">
+        <p id="key-help">浏览器使用你填写的密钥直接连接 Gemini。刷新页面后需要重新填写。</p>
+      </div>
       <div class="tabs" role="group" aria-label="翻译方式">
         <button type="button" data-mode="text" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-translate"/></svg>文本</button>
         <button type="button" data-mode="voice" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg>语音</button>
@@ -95,13 +100,31 @@
         <div class="languages">
           <label>输入语言
             <select id="input-language">
-              <!-- input-languages --><option value="ja">日语</option><!-- /input-languages -->
+              <!-- input-languages -->
+              <option value="zh-Hans">中文</option>
+              <option value="ja" selected>日语</option>
+              <option value="ko">韩语</option>
+              <option value="en">英语</option>
+              <option value="fr">法语</option>
+              <option value="es">西班牙语</option>
+              <option value="de">德语</option>
+              <option value="it">意大利语</option>
+              <!-- /input-languages -->
             </select>
           </label>
           <button id="swap-languages" type="button" aria-label="互换输入和输出语言"><svg class="icon" aria-hidden="true"><use href="#i-swap"/></svg></button>
           <label>输出语言
             <select id="output-language">
-              <!-- output-languages --><option value="zh-Hans">中文</option><!-- /output-languages -->
+              <!-- output-languages -->
+              <option value="zh-Hans" selected>中文</option>
+              <option value="ja">日语</option>
+              <option value="ko">韩语</option>
+              <option value="en">英语</option>
+              <option value="fr">法语</option>
+              <option value="es">西班牙语</option>
+              <option value="de">德语</option>
+              <option value="it">意大利语</option>
+              <!-- /output-languages -->
             </select>
           </label>
         </div>
@@ -167,6 +190,15 @@
   </main>
   <script>
     const byId = id => document.getElementById(id);
+    const browserOnly = document.documentElement.dataset.transport !== 'server' && location.protocol === 'https:';
+    const apiKey = byId('api-key');
+    byId('browser-key').hidden = !browserOnly;
+    const browserGemini = () => import('./assets/gemini-browser.js');
+    async function request(path, pair, options, key = apiKey.value.trim()) {
+      if (browserOnly) return (await browserGemini()).request(path, pair, options, key);
+      return fetch('/api/' + path + '?' + pair, { method: 'POST', ...options });
+    }
+
     const inputLanguage = byId('input-language');
     const outputLanguage = byId('output-language');
     const swapLanguages = byId('swap-languages');
@@ -254,12 +286,11 @@
       let revised = draft;
       try {
         if (draft.length <= 1600) {
-          const response = await fetch('/api/revise?' + current.pair, {
-            method: 'POST',
+          const response = await request('revise', current.pair, {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ original: current.original.slice(-900), draft }),
             signal: current.revisionAbort.signal,
-          });
+          }, current.key);
           if (response.ok) {
             const data = await response.json();
             if (data.translation?.trim()) revised = data.translation.trim();
@@ -282,6 +313,7 @@
 
     function updateControls() {
       const locked = busy || !!session;
+      apiKey.disabled = locked;
       const documentMode = mode === 'document';
       const phase = session?.phase;
       inputLanguage.disabled = outputLanguage.disabled = outputMode.disabled = source.disabled = locked;
@@ -370,8 +402,7 @@
       textAudio = undefined;
       updateControls();
       try {
-        const response = await fetch('/api/translate?' + languagePair(), {
-          method: 'POST',
+        const response = await request('translate', languagePair(), {
           body,
           signal: AbortSignal.timeout(65_000),
         });
@@ -381,11 +412,12 @@
           return;
         }
         result.value = formatTranslation(data.translation);
-        textAudio = new Audio('data:audio/wav;base64,' + data.audio);
+        if (data.audio) textAudio = new Audio('data:audio/wav;base64,' + data.audio);
         status.textContent = '';
 
       } catch {
-        status.textContent = '无法获取译文，请确认本地翻译服务正在运行后重试。';
+        status.textContent = browserOnly ? '无法连接 Gemini，请检查网络后重试。'
+          : '无法获取译文，请确认本地翻译服务正在运行后重试。';
       } finally {
         busy = false;
         updateControls();
@@ -421,6 +453,7 @@
       clearCaptions();
       const bothDirections = mode === 'live' && bidirectional.checked;
       const tracks = bothDirections ? [captionTrack(), captionTrack(true)] : [captionTrack()];
+      for (const track of tracks) track.key = apiKey.value.trim();
       const current = {
         phase: 'connecting', tracks,
       };
@@ -448,9 +481,11 @@
           if (current.phase === 'listening' || current.phase === 'connecting') finishLive(current, '麦克风已断开。');
         }, { once: true });
         status.textContent = '正在连接同传…';
-        const [audio] = await Promise.all([
-          current.output && import('/dialogue-audio.js'),
-          current.mic.audioWorklet.addModule('/interpretation-mic.js'),
+        const assetPath = browserOnly ? './assets/' : '/';
+        const [audio, gemini] = await Promise.all([
+          current.output && import(assetPath + 'dialogue-audio.js'),
+          browserOnly && browserGemini(),
+          current.mic.audioWorklet.addModule(assetPath + 'interpretation-mic.js'),
         ]);
         if (session !== current) return;
         const playChunk = pcm => {
@@ -489,8 +524,10 @@
           socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
           socketUrl.search = track.pair.toString();
           socketUrl.searchParams.set('audio', current.output ? 'pcm' : 'off');
-          const socket = track.socket = new WebSocket(socketUrl);
-          socket.binaryType = 'arraybuffer';
+          const socket = track.socket = gemini
+            ? gemini.openInterpretation(track.pair.get('target'), Boolean(current.output), track.key)
+            : new WebSocket(socketUrl);
+          if (!gemini) socket.binaryType = 'arraybuffer';
           socket.onmessage = ({ data }) => {
             if (session !== current || track.captionsEnded) return;
             try {
@@ -638,8 +675,7 @@
       status.textContent = '正在识别并翻译文档…';
       updateControls();
       try {
-        const response = await fetch('/api/document?' + languagePair(), {
-          method: 'POST',
+        const response = await request('document', languagePair(), {
           headers: { 'Content-Type': 'image/jpeg' },
           body: photo,
           signal: AbortSignal.timeout(45_000),
@@ -723,6 +759,9 @@
         }
       } else if (session) {
         return;
+      } else if (browserOnly && !apiKey.value.trim()) {
+        status.textContent = '请先输入 Gemini API 密钥。';
+        apiKey.focus();
       } else if (mode === 'document') {
         void requestDocumentTranslation();
       } else if (mode === 'voice' || mode === 'live') {
@@ -735,6 +774,7 @@
       }
     };
     window.addEventListener('pagehide', () => {
+      apiKey.value = '';
       closeCamera();
       photoRequest++;
       if (photoURL) {

@@ -29,3 +29,7 @@ npm start
 打开 [http://127.0.0.1:8787/](http://127.0.0.1:8787/)。需要使用其他端口时，可运行 `TRANSLATOR_PORT=8788 npm start`。
 
 麦克风和相机需要浏览器授权。双向同传会同时打开两条 Gemini 连接，两人轮流说话时效果更稳定。翻译请求中的文字、语音或用户选中的照片会发给 Gemini 处理。API 密钥由本地服务读取，应放在 Git 忽略的 `.env.local` 或进程环境变量中。
+
+## GitHub Pages
+
+打开 [GitHub Pages 版](https://wuxie2015.github.io/autoTranslator/)，在顶部输入你自己的 Gemini API 密钥。网页直接连接 Gemini，刷新页面后需要重新输入。密钥请只填在页面中，别提交到公开仓库。

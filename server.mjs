@@ -35,6 +35,7 @@ const languageOptions = selected => Array.from(languages, ([code, language]) =>
 ).join('\n');
 const page = assets.get('/');
 page.body = page.body.toString('utf8')
+  .replace('<html lang="zh-Hans">', '<html lang="zh-Hans" data-transport="server">')
   .replace(/<!-- input-languages -->[\s\S]*?<!-- \/input-languages -->/, languageOptions('ja'))
   .replace(/<!-- output-languages -->[\s\S]*?<!-- \/output-languages -->/, languageOptions('zh-Hans'));
 assets.set('/index.html', page);
