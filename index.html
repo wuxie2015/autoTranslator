@@ -15,6 +15,9 @@
     .icon { width: 1.22rem; height: 1.22rem; flex: none; vertical-align: middle; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
     .brand { display: grid; place-items: center; width: 3rem; height: 3rem; flex: none; border-radius: .95rem; background: linear-gradient(145deg, #77adff, #235cfa); color: #fff; box-shadow: 0 5px 12px #235cfa2f; }
     .brand .icon { width: 1.8rem; height: 1.8rem; }
+    .keep-awake { margin-left: auto; flex: none; padding: .45rem .75rem; font-size: .875rem; color: #43536d; white-space: nowrap; }
+    .keep-awake[data-active] { background: #e4ecfd; color: #134bbf; }
+    .keep-awake[aria-pressed="true"] { background: #dbe7ff; color: #134bbf; box-shadow: inset 0 0 0 1px #9ec0ff; }
     label, summary { color: #40516d; font-size: .875rem; font-weight: 600; }
     input, select, textarea, button { font: inherit; color: inherit; }
     button, summary { cursor: pointer; }
@@ -79,10 +82,12 @@
       <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 5V4H4v12h1"/></symbol>
       <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zm12 0a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"/></symbol>
       <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 7h4l2-3h4l2 3h4v12H4z"/><circle cx="12" cy="13" r="3"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></symbol>
     </svg>
     <header>
       <span class="brand"><svg class="icon" aria-hidden="true"><use href="#i-translate"/></svg></span>
       <h1>多语言翻译</h1>
+      <button id="keep-awake" class="keep-awake" type="button" aria-pressed="false" hidden><svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg><span id="keep-awake-label">防息屏</span></button>
     </header>
     <form id="translator">
       <div class="settings" id="browser-key" hidden>
@@ -226,6 +231,78 @@
     let captions = [];
     let textAudio;
     let sentenceSegmenter;
+    const wakeLockSupported = 'wakeLock' in navigator && window.isSecureContext;
+    const keepAwakeButton = byId('keep-awake');
+    let manualWakeLock = false;
+    let wakeLockSentinel = null;
+    let wakeLockPending = false;
+    let wakeLockRequest = 0;
+
+    function needsWakeLock() {
+      return wakeLockSupported && (manualWakeLock || !!session || !!cameraStream);
+    }
+
+    function updateWakeLockUI() {
+      if (!wakeLockSupported) return;
+      keepAwakeButton.hidden = false;
+      const active = Boolean(wakeLockSentinel && !wakeLockSentinel.released);
+      keepAwakeButton.setAttribute('aria-pressed', String(manualWakeLock));
+      keepAwakeButton.toggleAttribute('data-active', active);
+      byId('keep-awake-label').textContent = manualWakeLock || active ? '常亮中' : '防息屏';
+      keepAwakeButton.title = manualWakeLock
+        ? '已开启手动屏幕常亮，点击关闭'
+        : active
+          ? '当前自动保持屏幕常亮，点击可设为持续常亮'
+          : '开启屏幕常亮，防止手机自动息屏';
+    }
+
+    async function releaseWakeLock() {
+      wakeLockRequest++;
+      wakeLockPending = false;
+      const sentinel = wakeLockSentinel;
+      wakeLockSentinel = null;
+      if (sentinel && !sentinel.released) {
+        try {
+          await sentinel.release();
+        } catch {
+          // Ignore release failures when the lock is already gone.
+        }
+      }
+      updateWakeLockUI();
+    }
+
+    async function syncWakeLock(fromUser = false) {
+      if (!wakeLockSupported) return;
+      if (!needsWakeLock()) {
+        await releaseWakeLock();
+        return;
+      }
+      updateWakeLockUI();
+      if (document.visibilityState !== 'visible') return;
+      if ((wakeLockSentinel && !wakeLockSentinel.released) || wakeLockPending) return;
+      const requestId = ++wakeLockRequest;
+      wakeLockPending = true;
+      try {
+        const sentinel = await navigator.wakeLock.request('screen');
+        if (requestId !== wakeLockRequest || !needsWakeLock() || document.visibilityState !== 'visible') {
+          await sentinel.release().catch(() => {});
+          return;
+        }
+        wakeLockSentinel = sentinel;
+        sentinel.addEventListener('release', () => {
+          if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
+          updateWakeLockUI();
+        }, { once: true });
+      } catch {
+        if (fromUser && requestId === wakeLockRequest) {
+          manualWakeLock = false;
+          if (!session && !busy) status.textContent = '无法开启屏幕常亮，请检查是否开启了省电模式。';
+        }
+      } finally {
+        if (requestId === wakeLockRequest) wakeLockPending = false;
+        updateWakeLockUI();
+      }
+    }
 
     function languagePair(reverse = false) {
       const [source, target] = reverse ? [outputLanguage.value, inputLanguage.value] : [inputLanguage.value, outputLanguage.value];
@@ -343,6 +420,7 @@
         connecting: '取消', listening: mode === 'voice' ? '结束录音' : '结束同传', ending: '结束中…', playing: '播放剩余译音…',
       }[phase] ?? { text: '开始翻译', voice: '开始录音', live: '开始同传', document: '翻译文档' }[mode];
       play.disabled = locked || !result.value || (!textAudio && !('speechSynthesis' in window));
+      void syncWakeLock();
     }
 
     function updateDirection() {
@@ -740,6 +818,13 @@
       button.onclick = () => button.setAttribute('aria-pressed', button.getAttribute('aria-pressed') !== 'true');
     }
     play.onclick = speak;
+    keepAwakeButton.onclick = () => {
+      manualWakeLock = !manualWakeLock;
+      void syncWakeLock(true);
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') void syncWakeLock();
+    });
     byId('translator').onsubmit = event => {
       event.preventDefault();
       if (busy || location.protocol === 'file:') return;
@@ -786,6 +871,8 @@
       stopPlayback();
       clearCaptions();
       if (session) finishLive(session, '同传已结束。');
+      manualWakeLock = false;
+      void releaseWakeLock();
     });
     updateDirection();
     if (location.protocol === 'file:') status.textContent = '请在终端运行 node translator/server.mjs，再打开终端显示的地址。';
