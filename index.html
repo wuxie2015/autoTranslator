@@ -181,6 +181,10 @@
             <button id="copy-result" type="button" aria-label="复制译文" title="复制译文" disabled><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button>
           </div>
         </div>
+        <div class="editor source" id="live-source-panel" hidden>
+          <label id="live-source-label" for="live-source" lang="ja">日语原文</label>
+          <textarea id="live-source" lang="ja" readonly placeholder="听到的原文将在这里显示"></textarea>
+        </div>
         <div class="editor" id="reverse-panel" hidden>
           <button id="flip-reverse" class="flip-caption" type="button" aria-pressed="false" hidden>旋转 180°</button>
           <div class="caption-content">
@@ -215,6 +219,7 @@
     const outputMode = byId('output-mode');
     const source = byId('source');
     const result = byId('result');
+    const liveSource = byId('live-source');
     const reverseResult = byId('reverse-result');
     const bidirectional = byId('bidirectional');
     const flipResult = byId('flip-result');
@@ -311,8 +316,10 @@
 
     function captionTrack(reverse = false) {
       const field = reverse ? reverseResult : result;
+      const sourceLang = reverse ? outputLanguage.value : inputLanguage.value;
       return {
         field, pair: languagePair(reverse), segmenter: new Intl.Segmenter(field.lang, { granularity: 'sentence' }),
+        sourceSegmenter: new Intl.Segmenter(sourceLang, { granularity: 'sentence' }),
         transcript: '', original: '', reviewed: '', reviewing: '', revisionAbort: new AbortController(),
       };
     }
@@ -405,6 +412,7 @@
       byId('audio-options').hidden = mode !== 'live';
       bidirectional.disabled = locked;
       const showBoth = mode === 'live' && bidirectional.checked;
+      byId('live-source-panel').hidden = mode !== 'live' || bidirectional.checked;
       byId('reverse-panel').hidden = flipResult.hidden = flipReverse.hidden = !showBoth;
       byId('document-panel').hidden = !documentMode;
       byId('document-original').hidden = !documentMode || !byId('document-text').textContent;
@@ -430,6 +438,8 @@
       const from = inputLanguage.selectedOptions[0];
       const to = outputLanguage.selectedOptions[0];
       byId('source-label').textContent = from.textContent + '原文';
+      byId('live-source-label').lang = from.value;
+      byId('live-source-label').textContent = from.textContent + '原文';
       for (const [label, button, language] of [
         [byId('result-label'), flipResult, to], [byId('reverse-label'), flipReverse, from],
       ]) {
@@ -437,6 +447,7 @@
         label.textContent = captionTitles[language.value] ?? language.textContent;
         button.setAttribute('aria-label', language.textContent + '译文旋转 180°');
       }
+      liveSource.lang = from.value;
       reverseResult.lang = from.value;
       reverseResult.value = '';
       if (source.lang !== from.value) source.value = '';
@@ -444,7 +455,7 @@
       result.lang = to.value;
       sentenceSegmenter = new Intl.Segmenter(result.lang, { granularity: 'sentence' });
       source.placeholder = '输入' + from.textContent;
-      result.value = status.textContent = byId('document-text').textContent = '';
+      result.value = liveSource.value = status.textContent = byId('document-text').textContent = '';
       stopPlayback();
       textAudio = undefined;
       updateControls();
@@ -539,7 +550,7 @@
       session = current;
       stopPlayback();
       textAudio = undefined;
-      result.value = reverseResult.value = '';
+      result.value = liveSource.value = reverseResult.value = '';
       status.textContent = '正在打开麦克风…';
       updateControls();
       try {
@@ -615,7 +626,11 @@
                 track.ready = true;
                 listen();
               } else if (event.type === 'source') {
-                track.original = (track.original + event.text).slice(-900);
+                track.original = (track.original + event.text).slice(-12_000);
+                if (mode === 'live' && !bidirectional.checked && track === tracks[0]) {
+                  liveSource.value = formatTranslation(track.original, liveSource, track.sourceSegmenter);
+                  liveSource.scrollTop = liveSource.scrollHeight;
+                }
                 scheduleRevision(track);
               } else if (event.type === 'transcript') {
                 track.transcript = (track.transcript + event.text).slice(-12_000);
@@ -782,7 +797,7 @@
       closeCamera();
       stopPlayback();
       textAudio = undefined;
-      result.value = status.textContent = byId('document-text').textContent = '';
+      result.value = liveSource.value = status.textContent = byId('document-text').textContent = '';
       updateControls();
     }
 
@@ -813,7 +828,7 @@
     byId('photo-input').onchange = byId('native-camera').onchange = selectPhoto;
     camera.onloadedmetadata = updateControls;
     outputMode.onchange = () => { stopPlayback(); updateControls(); };
-    bidirectional.onchange = () => { clearCaptions(); reverseResult.value = ''; updateControls(); };
+    bidirectional.onchange = () => { clearCaptions(); liveSource.value = reverseResult.value = ''; updateControls(); };
     for (const button of [flipResult, flipReverse]) {
       button.onclick = () => button.setAttribute('aria-pressed', button.getAttribute('aria-pressed') !== 'true');
     }
